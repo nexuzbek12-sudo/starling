@@ -950,6 +950,19 @@ impl Game<'_> {
         let listener = Lan::bind(None, settings.port).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         log::info!("Published LAN server on port {port}");
+        // Ravex's LAN relay finds the port in this file.
+        #[cfg(target_os = "android")]
+        if let Some(path) = std::env::var_os("RAVEX_LAN_LOG") {
+            use std::io::Write;
+            let written = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut file| writeln!(file, "Started serving on {port}"));
+            if let Err(error) = written {
+                log::warn!("LAN port for Ravex: {error}");
+            }
+        }
         s.flags.published.store(port, Ordering::Relaxed);
         s.pending = Some(Publish::Open(listener, LanSettings { port, ..settings }));
         self.apply_publish();

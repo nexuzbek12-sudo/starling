@@ -196,6 +196,201 @@ fn init_logging() {
     }
 }
 
+// Ravex: the launcher installs the game from its own UI, without a native window.
+static RAVEX_STAGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RAVEX_DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RAVEX_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Blocks until installed. Returns "" on success, otherwise the error text.
+#[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_install")]
+pub extern "system" fn ravex_install<'a>(
+    mut env: jni::JNIEnv<'a>,
+    _class: jni::objects::JClass<'a>,
+    home: jni::objects::JString<'a>,
+    cache: jni::objects::JString<'a>,
+) -> jni::sys::jstring {
+    use std::sync::atomic::Ordering::Relaxed;
+    init_logging();
+    let paths = env
+        .get_string(&home)
+        .map(String::from)
+        .and_then(|h| env.get_string(&cache).map(|c| (h, String::from(c))));
+    let message = match paths {
+        Err(error) => error.to_string(),
+        Ok((home, cache)) => std::panic::catch_unwind(move || -> std::result::Result<(), String> {
+            let home = std::path::PathBuf::from(home);
+            let cache = std::path::PathBuf::from(cache);
+            RAVEX_STAGE.store(0, Relaxed);
+            RAVEX_DONE.store(0, Relaxed);
+            RAVEX_TOTAL.store(0, Relaxed);
+            std::env::set_current_dir(&home).map_err(|e| e.to_string())?;
+            horizon_client::android_runtime::configure_cache_dir(cache.clone());
+            horizon_client::official_install::configure_download_cache_dir(cache);
+            horizon_client::official_install::install_with_progress(&home, |p| {
+                let stage = p.stage as u64;
+                if RAVEX_STAGE.swap(stage, Relaxed) != stage {
+                    RAVEX_DONE.store(0, Relaxed);
+                }
+                RAVEX_DONE.fetch_max(p.done, Relaxed);
+                RAVEX_TOTAL.store(p.total, Relaxed);
+            })
+            .map_err(|e| e.to_string())
+        })
+        .unwrap_or_else(|_| Err("Installer crashed".into()))
+        .err()
+        .unwrap_or_default(),
+    };
+    env.new_string(message)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// "stage|done|total"
+#[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_progress")]
+pub extern "system" fn ravex_progress<'a>(
+    env: jni::JNIEnv<'a>,
+    _class: jni::objects::JClass<'a>,
+) -> jni::sys::jstring {
+    use std::sync::atomic::Ordering::Relaxed;
+    let text = format!(
+        "{}|{}|{}",
+        RAVEX_STAGE.load(Relaxed),
+        RAVEX_DONE.load(Relaxed),
+        RAVEX_TOTAL.load(Relaxed)
+    );
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Input from the Java buttons, drained once per frame by the game.
+pub(crate) mod ravex_input {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    };
+
+    pub(crate) enum Input {
+        Key(String, bool),
+        Scroll(f32),
+        /// Menu cursor position as fractions of the screen.
+        Cursor(f32, f32),
+        /// Left button at the menu cursor.
+        Click(bool),
+        /// Action (0 down, 1 up, 2 move, 3 cancel), x and y as fractions of the screen.
+        Touch(i32, f32, f32),
+        /// Camera turn from the Java gyroscope, in mouse pixels.
+        Look(f32, f32),
+        /// Open the phone keyboard (and chat, when in the world).
+        Keyboard,
+    }
+    pub(crate) static QUEUE: Mutex<Vec<Input>> = Mutex::new(Vec::new());
+    pub(crate) static MENU: AtomicBool = AtomicBool::new(false);
+    /// Frames since the Java monitor last asked.
+    pub(crate) static FRAMES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    /// The game loop is running: Java can drop its loading screen.
+    pub(crate) static READY: AtomicBool = AtomicBool::new(false);
+
+    fn push(input: Input) {
+        if let Ok(mut queue) = QUEUE.lock() {
+            queue.push(input);
+        }
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_key")]
+    pub extern "system" fn key<'a>(
+        mut env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+        token: jni::objects::JString<'a>,
+        down: jni::sys::jboolean,
+    ) {
+        if let Ok(token) = env.get_string(&token) {
+            push(Input::Key(token.into(), down != 0));
+        }
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_scroll")]
+    pub extern "system" fn scroll<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+        y: jni::sys::jfloat,
+    ) {
+        push(Input::Scroll(y));
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_touch")]
+    pub extern "system" fn touch<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+        action: jni::sys::jint,
+        x: jni::sys::jfloat,
+        y: jni::sys::jfloat,
+    ) {
+        push(Input::Touch(action, x, y));
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_cursor")]
+    pub extern "system" fn cursor<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+        x: jni::sys::jfloat,
+        y: jni::sys::jfloat,
+    ) {
+        push(Input::Cursor(x, y));
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_click")]
+    pub extern "system" fn click<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+        down: jni::sys::jboolean,
+    ) {
+        push(Input::Click(down != 0));
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_look")]
+    pub extern "system" fn look<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+        dx: jni::sys::jfloat,
+        dy: jni::sys::jfloat,
+    ) {
+        push(Input::Look(dx, dy));
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_keyboard")]
+    pub extern "system" fn keyboard<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+    ) {
+        push(Input::Keyboard);
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_frames")]
+    pub extern "system" fn frames<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+    ) -> jni::sys::jint {
+        FRAMES.swap(0, Relaxed)
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_ready")]
+    pub extern "system" fn ready<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+    ) -> jni::sys::jboolean {
+        READY.load(Relaxed).into()
+    }
+
+    #[unsafe(export_name = "Java_com_nexuzbek_launcher_RustNative_inMenu")]
+    pub extern "system" fn in_menu<'a>(
+        _env: jni::JNIEnv<'a>,
+        _class: jni::objects::JClass<'a>,
+    ) -> jni::sys::jboolean {
+        MENU.load(Relaxed).into()
+    }
+}
+
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     use winit::platform::android::activity::input::Axis;

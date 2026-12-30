@@ -8,6 +8,7 @@ use std::{
 const HOLD_DELAY: Duration = Duration::from_millis(350);
 mod custom;
 mod editor;
+mod ravex;
 pub use custom::CustomButton;
 pub mod layout;
 pub use layout::{Control, Mode, Settings};
@@ -134,6 +135,7 @@ pub struct TouchControls {
     fingers: BTreeMap<u64, (Role, [f32; 2])>,
     custom_fingers: BTreeMap<u64, String>,
     custom_events: Vec<(String, bool)>,
+    ravex: ravex::Ravex,
     pending: PadState,
     pub aim: Option<[f32; 2]>,
     tap_aim: Option<[f32; 2]>,
@@ -168,6 +170,10 @@ impl TouchControls {
         self.aspect = width.max(1) as f32 / height.max(1) as f32;
         if !self.loaded {
             self.settings = Settings::load();
+            self.ravex = ravex::Ravex::load();
+            if self.ravex.active() {
+                self.settings.mode = Mode::Crosshair;
+            }
             self.loaded = true;
         }
     }
@@ -231,7 +237,7 @@ impl TouchControls {
         self.settings.dynamic_joystick && self.settings.mode != Mode::Dpad
     }
     pub fn control_at_point(&self, point: [f32; 2]) -> bool {
-        self.custom_at(point).is_some() || self.control_at(point).is_some()
+        self.ravex.at(point, self.aspect()).is_some() || self.custom_at(point).is_some() || self.control_at(point).is_some()
     }
     /// Inventory overlays retain custom key holds, but never apply world gestures.
     pub fn clear_world_gesture(&mut self) {
@@ -256,6 +262,9 @@ impl TouchControls {
         self.pending.set(button, true);
     }
     fn visible(&self, c: Control) -> bool {
+        if self.ravex.active() {
+            return false;
+        }
         if c == Control::Shield && !self.shield_available && self.editor.is_none() {
             return false;
         }
@@ -346,6 +355,10 @@ impl TouchControls {
     }
     pub fn draw(&self, b: &mut HudBatch, a: &HudAtlas) {
         let (w, h) = (b.width, b.height);
+        if self.ravex.active() {
+            self.draw_ravex(b, a);
+            return;
+        }
         if self.editor.is_some() {
             self.draw_editor_toolbar(b, a);
         }

@@ -123,6 +123,11 @@ impl Launcher {
             game.exiting(events);
             drop(game);
         }
+        // Ravex started the game directly: go back to Ravex, never to this menu.
+        if ravex_direct() {
+            events.exit();
+            return;
+        }
         crate::game::android_reset_bundled_mods();
         crate::document_store::set_game_active(false);
         crate::performance::stop();
@@ -406,6 +411,13 @@ impl ApplicationHandler for Launcher {
         if let Some(game) = &mut self.game {
             return game.resumed(events);
         }
+        if ravex_direct() {
+            if let Err(error) = self.ravex_play(events) {
+                self.fail(error);
+                events.exit();
+            }
+            return;
+        }
         if let Err(error) = self.open(events) {
             self.fail(error);
             events.exit();
@@ -614,6 +626,10 @@ impl ApplicationHandler for Launcher {
                 Err(e) => self.fail(e),
             }
         }
+        // Nothing is drawn in direct mode, so a failed start must close the activity.
+        if ravex_direct() && self.game.is_none() && self.error.is_some() {
+            events.exit();
+        }
 
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -629,7 +645,35 @@ impl ApplicationHandler for Launcher {
     }
 }
 
+/// Set by Ravex: skip this launcher and open the game.
+fn ravex_direct() -> bool {
+    std::env::var_os("RAVEX_DIRECT").is_some()
+}
+
 impl Launcher {
+    fn ravex_play(&mut self, events: &ActiveEventLoop) -> Result<()> {
+        if self.session_worker.is_some() {
+            return Ok(());
+        }
+        if !horizon_client::official_install::ready(&self.home) {
+            return Err("RAVEX_NOT_INSTALLED".into());
+        }
+        if let Ok(name) = std::env::var("RAVEX_NAME") {
+            self.catalog.config.name = name;
+        }
+        // Ravex's resolution setting, in percent of the screen.
+        if let Some(percent) = std::env::var("RAVEX_SCALE")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+        {
+            self.catalog.config.render_scale = crate::display::RenderScale::new(percent);
+        }
+        crate::platform::set_orientation(self.catalog.config.orientation);
+        self.configure_screen();
+        crate::display::set_scale(self.catalog.config.render_scale);
+        self.action(events)
+    }
+
     fn controller_frame(&mut self, events: &ActiveEventLoop) -> Result<()> {
         use horizon_client::gamepad::Button;
         use winit::keyboard::{Key, NamedKey};

@@ -63,7 +63,7 @@ def download_game(version, directory):
     # and client/server jar hashes are checked against the engine pins below.
     versions = directory / 'versions' / version
     manifest_path = versions / f'{version}.json'
-    lab.download(entry['url'], manifest_path, entry['sha1'])
+    lab.download('https://piston-meta.mojang.com/v1/packages/' + pins['manifest_sha1'] + '/26.3.json', manifest_path, pins['manifest_sha1'])
     manifest = json.loads(manifest_path.read_text())
     files = []
     for side in ['client', 'server']:
