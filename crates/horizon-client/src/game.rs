@@ -17801,6 +17801,8 @@ impl Game<'_> {
         #[cfg(target_os = "android")]
         self.android_poll_keyboard();
         #[cfg(target_os = "android")]
+        self.ravex_input(event_loop);
+        #[cfg(target_os = "android")]
         if let Some(renderer) = &mut self.renderer {
             renderer.set_detailed_gpu_timing(
                 crate::performance::active() || crate::device_runtime::preferences().gpu_profile,

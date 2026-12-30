@@ -122,6 +122,68 @@ impl Game<'_> {
         true
     }
 
+    pub(super) fn ravex_input(&mut self, events: &dyn super::event_loop::EventLoopCtl) {
+        use crate::ravex_input::{Input, MENU, QUEUE};
+        let menu = self.pad_in_menu();
+        MENU.store(menu, std::sync::atomic::Ordering::Relaxed);
+        crate::ravex_input::FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::ravex_input::READY.store(true, std::sync::atomic::Ordering::Relaxed);
+        let inputs = match QUEUE.lock() {
+            Ok(mut queue) => std::mem::take(&mut *queue),
+            Err(_) => return,
+        };
+        let Some((id, size)) = self.window.as_ref().map(|w| (w.id(), w.inner_size())) else {
+            return;
+        };
+        for input in inputs {
+            let event = match input {
+                Input::Key(token, down) => {
+                    self.pad.touch.external_key(token, down);
+                    self.android_custom_events();
+                    continue;
+                }
+                Input::Cursor(x, y) => WindowEvent::CursorMoved {
+                    device_id: DeviceId::dummy(),
+                    position: winit::dpi::PhysicalPosition::new(
+                        f64::from(x) * f64::from(size.width),
+                        f64::from(y) * f64::from(size.height),
+                    ),
+                },
+                Input::Click(down) => {
+                    if let Err(error) = self.android_menu_mouse(events, id, false, down) {
+                        log::warn!("Java cursor click: {error}");
+                    }
+                    let field = crate::platform::field_at([self.cursor.0, self.cursor.1]);
+                    if !down && (field || self.sign_edit.is_some()) {
+                        self.android_show_keyboard();
+                    }
+                    continue;
+                }
+                Input::Scroll(y) => WindowEvent::MouseWheel {
+                    device_id: DeviceId::dummy(),
+                    delta: MouseScrollDelta::LineDelta(0.0, y),
+                    phase: TouchPhase::Moved,
+                },
+                Input::Touch(action, x, y) => WindowEvent::Touch(Touch {
+                    device_id: DeviceId::dummy(),
+                    phase: match action {
+                        0 => TouchPhase::Started,
+                        1 => TouchPhase::Ended,
+                        2 => TouchPhase::Moved,
+                        _ => TouchPhase::Cancelled,
+                    },
+                    location: winit::dpi::PhysicalPosition::new(
+                        f64::from(x) * f64::from(size.width),
+                        f64::from(y) * f64::from(size.height),
+                    ),
+                    force: None,
+                    id: u64::MAX - 7,
+                }),
+            };
+            self.handle_window_event(events, id, event);
+        }
+    }
+
     pub(super) fn android_custom_key_held(&self, key: KeyCode) -> bool {
         self.pad.touch.held_custom_tokens().any(|token| {
             if let Some(mapping) = token.strip_prefix("action:") {

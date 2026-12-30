@@ -70,6 +70,9 @@ impl TouchControls {
         started: bool,
         ended: bool,
     ) -> bool {
+        if self.ravex.active() {
+            return self.ravex_update(id, point, started, ended);
+        }
         if self.custom_fingers.contains_key(&id) {
             return self.custom_update(id, point, false, ended);
         }
@@ -116,6 +119,9 @@ impl TouchControls {
         started: bool,
         ended: bool,
     ) -> bool {
+        if self.ravex.active() {
+            return self.ravex_update(id, point, started, ended);
+        }
         if let Some(key) = self.custom_fingers.get(&id).cloned() {
             if ended {
                 self.custom_fingers.remove(&id);
@@ -143,12 +149,16 @@ impl TouchControls {
         false
     }
     pub fn held_custom_tokens(&self) -> impl Iterator<Item = &str> {
-        self.custom_fingers.values().map(String::as_str)
+        self.custom_fingers
+            .values()
+            .map(String::as_str)
+            .chain(self.ravex.held())
     }
     pub fn key_events(&mut self) -> Vec<(String, bool)> {
         std::mem::take(&mut self.custom_events)
     }
     pub(super) fn clear_custom(&mut self) {
+        self.ravex.clear(&mut self.custom_events);
         let keys: std::collections::BTreeSet<_> = std::mem::take(&mut self.custom_fingers)
             .into_values()
             .collect();
